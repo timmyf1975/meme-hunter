@@ -4350,6 +4350,15 @@ class SolanaTrader:
             self.jupiter_api_url = "https://lite-api.jup.ag/swap/v1"
             self.jupiter_headers = {'Content-Type': 'application/json'}
         self.jupiter_price_url = "https://price.jup.ag/v6"
+        
+        # Load execution optimization settings from config
+        exec_opt = getattr(config, 'EXECUTION_OPTIMIZATION', {})
+        self.priority_fee_lamports = exec_opt.get('PRIORITY_FEE_LAMPORTS', 1000000)  # Default 0.001 SOL
+        self.compute_unit_limit = exec_opt.get('COMPUTE_UNIT_LIMIT', 500000)  # Default 500k
+        self.compute_unit_price = exec_opt.get('COMPUTE_UNIT_PRICE', 1)
+        self.tx_confirmation_timeout = exec_opt.get('TX_CONFIRMATION_TIMEOUT', 60)
+        self.max_tx_retries = exec_opt.get('MAX_TX_RETRIES', 3)
+        self.logger.info(f"Execution settings: priority_fee={self.priority_fee_lamports} lamports, compute_limit={self.compute_unit_limit}, timeout={self.tx_confirmation_timeout}s")
 
     
     def get_quote(self, input_mint: str, output_mint: str, amount_lamports: int, slippage_bps: int = 100):
@@ -4396,13 +4405,20 @@ class SolanaTrader:
             Base64 encoded transaction string or None
         """
         try:
+            # Use explicit priority fee and compute unit limit for competitive meme coin trading
+            priority_fee = getattr(self, 'priority_fee_lamports', 1000000)
+            compute_limit = getattr(self, 'compute_unit_limit', 500000)
+            
             swap_request = {
                 'quoteResponse': quote,
                 'userPublicKey': self.wallet_address,
                 'wrapAndUnwrapSol': True,
-                'dynamicComputeUnitLimit': True,
-                'prioritizationFeeLamports': 'auto'
+                'dynamicComputeUnitLimit': False,  # Use explicit limit instead
+                'prioritizationFeeLamports': priority_fee,  # Explicit high priority fee for meme coins
+                'computeUnitLimit': compute_limit  # Explicit compute unit limit
             }
+            
+            self.logger.debug(f"Swap request: priority_fee={priority_fee} lamports, compute_limit={compute_limit}")
             
             response = requests.post(
                 f"{self.jupiter_api_url}/swap",
@@ -4455,6 +4471,7 @@ class SolanaTrader:
             )
             
             # Send transaction with retries
+            max_retries = max_retries or getattr(self, 'max_tx_retries', 3)
             for attempt in range(max_retries):
                 try:
                     opts = TxOpts(
@@ -4507,18 +4524,21 @@ class SolanaTrader:
                 pass
             return None
     
-    def wait_for_confirmation(self, signature: str, timeout: int = 60) -> bool:
+    def wait_for_confirmation(self, signature: str, timeout: int = None) -> bool:
         """
         Wait for transaction confirmation.
         
         Args:
             signature: Transaction signature to monitor
-            timeout: Maximum seconds to wait
+            timeout: Maximum seconds to wait (uses config default if None)
         
         Returns:
             True if confirmed, False if timeout or failed
         """
         try:
+            if timeout is None:
+                timeout = getattr(self, 'tx_confirmation_timeout', 60)
+            
             start_time = time.time()
             
             while time.time() - start_time < timeout:
@@ -4728,6 +4748,8 @@ class SolanaTrader:
                         self.preflight_commitment = preflight_commitment
                         self.max_retries = max_retries
 
+            max_retries = max_retries or getattr(self, 'max_tx_retries', 3)
+            timeout = getattr(self, 'tx_confirmation_timeout', 60)
             for attempt in range(max_retries):
                 swap_tx_b64 = self.get_swap_transaction(quote)
                 if not swap_tx_b64:
@@ -4748,7 +4770,7 @@ class SolanaTrader:
                     sig = str(getattr(res, "value", res))
                     self.logger.info(f"Transaction sent: {sig}")
 
-                    if self.wait_for_confirmation(sig, timeout=60):
+                    if self.wait_for_confirmation(sig, timeout=timeout):
                         return sig
 
                     self.logger.warning(f"Transaction not confirmed: {sig}")
